@@ -1,0 +1,239 @@
+syntax = "proto3";
+package telemetry;
+option java_package = "com.telemetry.proto";
+
+import "nanopb.proto";
+import "mobile_network.proto";
+import "device_health.proto";
+
+enum SignalId {
+  SIGNAL_ID_UNSPECIFIED = 0;
+  SIGNAL_ID_ENGINE_RPM = 1;
+  SIGNAL_ID_VEHICLE_SPEED_KMH = 2;
+  SIGNAL_ID_THROTTLE_POSITION_PCT = 3;
+  SIGNAL_ID_GEAR_POSITION = 4;
+  SIGNAL_ID_ACCELERATOR_PEDAL_PCT = 5;
+}
+
+enum Quality {
+  QUALITY_NOT_OBSERVED = 0;
+  QUALITY_VALID = 1;
+  QUALITY_STALE = 2;
+  QUALITY_OUT_OF_RANGE = 3;
+}
+
+enum Source {
+  SOURCE_NONE = 0;
+  SOURCE_DBC = 1;
+  SOURCE_OBD = 2;
+}
+
+// V5 CAN snapshot content. FULL: raw_frames holds every observed ID (store_health.stored_ids == snapshot_frame_count).
+// PARTIAL: only IDs the backend always needs plus IDs whose content changed; omitted IDs are unchanged and still valid.
+enum CanSnapshotMode {
+  CAN_SNAPSHOT_FULL = 0;
+  CAN_SNAPSHOT_PARTIAL = 1;
+}
+
+enum NetworkState {
+  NETWORK_STATE_INITIALIZE_MODEM = 0;
+  NETWORK_STATE_START_GNSS = 1;
+  NETWORK_STATE_REGISTER_NETWORK = 2;
+  NETWORK_STATE_ACTIVATE_PDP = 3;
+  NETWORK_STATE_CONNECT_MQTT = 4;
+  NETWORK_STATE_PUBLISH = 5;
+  NETWORK_STATE_WAIT = 6;
+}
+
+// Backend-derived semantic model; never embedded in the v3 wire envelope.
+message Measurement {
+  SignalId signal_id = 1;
+  float value = 2;
+  Quality quality = 3;
+  Source source = 4;
+  uint32 age_ms = 5;
+}
+
+message RawCanFrame {
+  uint32 can_id = 1;
+  bytes data = 2 [(nanopb).max_size = 8];
+  uint32 age_ms = 3;
+  bool observed = 4;
+}
+
+message GpsData {
+  float latitude = 1;
+  float longitude = 2;
+  float altitude_m = 3;
+  float speed_kmh = 4;
+  float course_deg = 5;
+  float pdop = 6;
+  float hdop = 7;
+  float vdop = 8;
+  uint32 sats_gps = 9;
+  uint32 sats_glo = 10;
+  uint32 sats_bd = 11;
+  uint32 sats_gal = 12;
+  uint32 sats_total = 13;
+  uint32 fix_mode = 14;
+  bool fix_valid = 15;
+  bool stale = 16;
+  bool utc_valid = 17;
+  uint64 fix_utc_timestamp_ms = 18;
+  uint64 fix_uptime_ms = 19;
+  uint64 age_ms = 20;
+  uint64 received_uptime_ms = 21;
+  // Presence for legacy scalar fields: absent measurements are not real zeroes.
+  bool altitude_valid = 22;
+  bool speed_valid = 23;
+  bool course_valid = 24;
+  // Presence for GNSS quality; existing values/tags 6..14 are unchanged.
+  bool fix_mode_valid = 25;
+  bool sats_gps_valid = 26;
+  bool sats_glo_valid = 27;
+  bool sats_gal_valid = 28;
+  bool sats_bd_valid = 29;
+  bool sats_total_valid = 30;
+  bool pdop_valid = 31;
+  bool hdop_valid = 32;
+  bool vdop_valid = 33;
+}
+
+message CanHealth {
+  uint64 frames_received = 1;
+  uint64 read_errors = 2;
+  uint64 controller_overflows = 3;
+  uint64 queue_dropped = 4;
+  uint32 queue_high_watermark = 5;
+}
+
+message NetworkHealth {
+  NetworkState state = 1;
+  uint32 action_attempts = 2;
+  uint32 action_failures = 3;
+  uint32 publish_attempts = 4;
+  uint32 publish_failures = 5;
+  uint64 last_publish_uptime_ms = 6;
+  uint32 last_publish_latency_ms = 7;
+}
+
+message TelemetryEnvelope {
+  uint32 schema_version = 1;
+  string device_id = 2 [(nanopb).max_size = 32];
+  string vehicle_id = 3 [(nanopb).max_size = 32];
+  uint64 boot_id = 4;
+  uint32 sequence_number = 5;
+  uint64 uptime_ms = 6;
+  uint64 utc_timestamp_ms = 7;
+  bool utc_valid = 8;
+  string firmware_version = 9 [(nanopb).max_size = 24];
+  string dbc_sha256 = 10 [(nanopb).max_size = 65];
+  // Retired firmware-decoded fields: never reuse these tags or names.
+  reserved 11, 15;
+  reserved "measurements", "dbc_measurements";
+  GpsData gps = 12;
+  CanHealth can_health = 13;
+  NetworkHealth network_health = 14;
+  repeated RawCanFrame raw_frames = 16 [(nanopb).max_count = 20];
+}
+
+// Unified wire v4. Legacy v3 message above stays strict and unchanged.
+message TelemetryEnvelopeV4 {
+  uint32 schema_version = 1;
+  string device_id = 2 [(nanopb).max_size = 32];
+  string vehicle_id = 3 [(nanopb).max_size = 32];
+  uint64 boot_id = 4;
+  uint32 sequence_number = 5;
+  uint64 uptime_ms = 6;
+  uint64 utc_timestamp_ms = 7;
+  bool utc_valid = 8;
+  string firmware_version = 9 [(nanopb).max_size = 24];
+  string dbc_sha256 = 10 [(nanopb).max_size = 65];
+  // Retired firmware-decoded fields: never reuse these tags or names.
+  reserved 11, 15;
+  reserved "measurements", "dbc_measurements";
+  GpsData gps = 12;
+  CanHealth can_health = 13;
+  NetworkHealth network_health = 14;
+  repeated RawCanFrame raw_frames = 16 [(nanopb).max_count = 20];
+  mobile.MobileNetworkData mobile_network = 17;
+  reserved 18; // Draft event extension withdrawn before rollout.
+  BatteryData battery = 19;
+}
+
+enum BatteryReadStatus {
+  BATTERY_READ_NEVER = 0;
+  BATTERY_READ_OK = 1;
+  BATTERY_READ_I2C_ERROR = 2;
+  BATTERY_READ_INVALID = 3;
+}
+
+// MAX17048 single-cell gauge. No charger/power-source or current sensor.
+message BatteryData {
+  bool has_observation = 1;
+  uint64 observed_uptime_ms = 2;
+  bool has_attempt = 3;
+  uint64 attempt_uptime_ms = 4;
+  BatteryReadStatus read_status = 5;
+  optional float voltage_v = 6;
+  optional float state_of_charge_pct = 7;
+  optional float rate_pct_per_hour = 8;
+  uint32 vcell_raw = 9;
+  uint32 soc_raw = 10;
+  sint32 crate_raw = 11;
+  uint32 status_raw = 12;
+  uint32 config_raw = 13;
+  uint32 version_raw = 14;
+  uint32 mode_raw = 15;
+}
+
+// Raw classic CAN, latest sample per (extended, can_id). RTR has empty data.
+message RawCanFrameV5 {
+  uint32 can_id = 1;
+  bytes data = 2 [(nanopb).max_size = 8];
+  uint64 last_seen_uptime_ms = 3;
+  uint32 dlc = 4;
+  bool extended = 5;
+  bool rtr = 6;
+}
+message CanStoreHealth {
+  uint32 capacity = 1;
+  uint32 stored_ids = 2;
+  uint64 frames_stored = 3;
+  uint64 frames_updated = 4;
+  uint64 capacity_rejected_frames = 5;
+  uint32 capacity_rejected_ids_estimate = 6;
+  uint32 distinct_ids_estimate = 7;
+}
+// Full coherent snapshots; every part repeats frozen context.
+message TelemetryEnvelopeV5 {
+  uint32 schema_version = 1;
+  string device_id = 2 [(nanopb).max_size = 32];
+  string vehicle_id = 3 [(nanopb).max_size = 32];
+  uint64 boot_id = 4;
+  uint32 sequence_number = 5;
+  uint64 uptime_ms = 6;
+  uint64 utc_timestamp_ms = 7;
+  bool utc_valid = 8;
+  string firmware_version = 9 [(nanopb).max_size = 24];
+  string dbc_sha256 = 10 [(nanopb).max_size = 65];
+  // Retired firmware-decoded fields: never reuse these tags or names.
+  reserved 11, 15;
+  reserved "measurements", "dbc_measurements";
+  GpsData gps = 12;
+  CanHealth can_health = 13;
+  NetworkHealth network_health = 14;
+  reserved 16; // v4 raw frames replaced by the flag-aware v5 field.
+  repeated RawCanFrameV5 raw_frames = 20; // nanopb callback: partition by encoded bytes.
+  uint64 snapshot_id = 21;
+  uint32 part_index = 22; // zero based
+  uint32 part_count = 23;
+  uint32 snapshot_frame_count = 24;
+  uint64 snapshot_uptime_ms = 25;
+  CanStoreHealth store_health = 26;
+  mobile.MobileNetworkData mobile_network = 17;
+  reserved 18; // Draft event extension withdrawn before rollout.
+  BatteryData battery = 19;
+  health.DeviceHealth device_health = 27; // ESP32 + SIM7670G monitoring (additive)
+  CanSnapshotMode can_snapshot_mode = 28; // snapshot_frame_count counts the frames actually sent
+}

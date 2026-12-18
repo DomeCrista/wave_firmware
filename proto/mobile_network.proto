@@ -1,0 +1,35 @@
+syntax = "proto3";
+package mobile;
+
+
+// Embedded in telemetry v4: identity and publish timestamp belong to the parent.
+enum QueryStatus { NEVER = 0; OK = 1; ERROR = 2; TIMEOUT = 3; LINK_LOST = 4; INVALID_RESPONSE = 5; UNSUPPORTED = 6; }
+enum AbsenceReason { AVAILABLE = 0; NEVER_OBSERVED = 1; UNKNOWN_VALUE = 2; NOT_REPORTED = 3; NOT_SUPPORTED = 4; NO_SERVICE = 5; }
+enum PowerRelation { EXACT = 0; AT_MOST = 1; AT_LEAST = 2; }
+enum Technology { UNKNOWN = 0; TWO_G = 1; THREE_G = 2; FOUR_G = 3; }
+
+message Observation {
+ bool has_observation = 1;
+ uint64 observed_uptime_ms = 2;
+ bool has_attempt = 3;
+ uint64 attempt_uptime_ms = 4;
+ QueryStatus attempt_status = 5;
+ AbsenceReason absence_reason = 6;
+ bool invalidated = 7;
+}
+message ReceivedPower {
+ Observation observation = 1;
+ optional uint32 csq_code = 2; // 0..31 or 99
+ optional sint32 rssi_dbm = 3;
+ PowerRelation relation = 4;
+}
+message ConnectionTechnology {
+ Observation observation = 1;
+ optional uint32 cops_act = 2; // read-only AT+COPS? AcT, not selection mode
+ Technology technology = 3;
+}
+message MobileNetworkData {
+ uint32 schema_version = 1; // component v2
+ ReceivedPower power = 2;
+ ConnectionTechnology connection = 3;
+}

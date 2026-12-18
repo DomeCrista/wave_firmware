@@ -1,0 +1,164 @@
+syntax = "proto3";
+package driving_v3;
+import "nanopb.proto";
+
+// Driving Maneuvers v3. Contract: docs/driving-v3/03_CONTRATTO_WIRE.md.
+// Zero is always "unspecified". Changes are additive only; never reuse a tag.
+// Topic: wavecar/v1/devices/<device_id>/driving/maneuvers
+
+enum ManeuverType { MANEUVER_TYPE_UNSPECIFIED = 0; BRAKING = 1; ACCELERATION = 2; STEERING = 3; JERK = 4; }
+enum Severity { SEVERITY_UNSPECIFIED = 0; LOW = 1; MEDIUM = 2; HIGH = 3; }
+// ManeuverSummary.quality_flags bitmask:
+// 1 SIGNAL_GAP, 2 QUEUE_LOSS, 4 TRUNCATED, 8 TRACE_PARTIAL, 16 TRACE_DROPPED,
+// 32 NO_POSITION, 64 NO_UTC, 128 COMPONENTS_OVERFLOW.
+
+message Position {
+  sint32 lat_e7 = 1;            // degrees x 1e7
+  sint32 lon_e7 = 2;
+  uint32 fix_age_ms = 3;        // fix age when read
+  optional uint32 hdop_x10 = 4;
+}
+
+message Component {
+  ManeuverType type = 1;
+  Severity severity = 2;
+  uint32 start_offset_ms = 3;   // relative to ManeuverSummary.start_us
+  uint32 duration_ms = 4;
+  uint32 peak_offset_ms = 5;
+  float peak = 6;               // metric unit of the type: m/s2 (BRAKING, ACCELERATION), m/s3 (STEERING, JERK)
+  float entry_threshold = 7;
+  bool signal_gap = 8;          // a required signal was lost while the component was active
+}
+
+// Exact values at tick rate (100 Hz) over [start, end], valid samples only.
+message Peaks {
+  float speed_start_kmh = 1;
+  float speed_end_kmh = 2;
+  float speed_max_kmh = 3;
+  bool came_to_stop = 4;
+  bool launch = 5;
+  float max_decel = 6;               // m/s2, from d(speed)/dt
+  float max_accel = 7;               // m/s2, from d(speed)/dt
+  float max_lat_accel = 8;           // m/s2, |LatAccel|
+  float max_long_jerk = 9;           // m/s3
+  float max_lat_jerk = 10;           // m/s3
+  float max_steering_rate_dps = 11;
+  float steering_amplitude_deg = 12;
+  uint32 steering_reversals = 13;
+  float max_brake_pressure_bar = 14;
+  float max_pedal_pct = 15;
+  float max_rpm = 16;
+  uint32 gear_start = 17;
+  uint32 gear_end = 18;
+  uint32 gear_changes = 19;
+  optional uint32 min_shift_interval_ms = 20;
+}
+
+message ManeuverSummary {
+  uint64 maneuver_id = 1;            // monotonic within boot, from 1
+  uint64 start_us = 2;               // boot monotonic clock
+  uint32 duration_ms = 3;
+  ManeuverType primary_type = 4;
+  Severity severity = 5;             // maximum over components
+  uint32 quality_flags = 6;
+  optional uint64 start_utc_ms = 7;
+  Position start_position = 8;       // absent => NO_POSITION
+  Position end_position = 9;
+  repeated Component components = 10 [(nanopb).max_count = 8];
+  Peaks peaks = 11;
+  uint32 trace_chunk_count = 12;     // 0 if TRACE_DROPPED
+  uint32 trace_sample_count = 13;
+  uint32 trace_period_ms = 14;
+  uint32 trace_pre_ms = 15;          // effective pre-roll
+  optional uint64 continues_maneuver_id = 16;
+  uint32 missed_samples = 17;        // frames lost on the signals used by this maneuver
+}
+
+// Each chunk decodes on its own. Per channel: first value absolute, following values are
+// differences from the previous one. Integer units: speed 0.1 km/h, long/lat_accel 0.01 m/s2,
+// yaw 0.1 deg/s, steering 0.1 deg, brake_pressure 0.1 bar, pedal 0.5 %, rpm 1, gear 1.
+message TraceChunk {
+  uint64 maneuver_id = 1;
+  uint32 chunk_index = 2;
+  uint32 chunk_count = 3;
+  uint32 first_sample = 4;
+  uint32 sample_count = 5;
+  repeated sint32 speed = 6 [(nanopb).max_count = 120];
+  repeated sint32 long_accel = 7 [(nanopb).max_count = 120];
+  repeated sint32 lat_accel = 8 [(nanopb).max_count = 120];
+  repeated sint32 yaw = 9 [(nanopb).max_count = 120];
+  repeated sint32 steering = 10 [(nanopb).max_count = 120];
+  repeated sint32 brake_pressure = 11 [(nanopb).max_count = 120];
+  repeated sint32 pedal = 12 [(nanopb).max_count = 120];
+  repeated sint32 rpm = 13 [(nanopb).max_count = 120];
+  repeated sint32 gear = 14 [(nanopb).max_count = 120];
+  // Empty => every sample valid. Otherwise one mask per sample, bit i = channel i (tag order 6..14)
+  // not valid; that channel repeats the previous value (delta 0).
+  repeated uint32 invalid_mask = 15 [(nanopb).max_count = 120];
+}
+
+message FamilyConfig {
+  ManeuverType type = 1;
+  float entry = 2;
+  float exit = 3;
+  float medium = 4;
+  float high = 5;
+  uint32 min_duration_ms = 6;
+  float min_speed_kmh = 7;
+  float confirm = 8;            // BRAKING bar, ACCELERATION %, STEERING deg/s, JERK unused
+}
+
+message DetectorConfig {
+  uint32 tick_ms = 1;
+  uint32 trace_period_ms = 2;
+  uint32 trace_pre_ms = 3;
+  uint32 trace_post_ms = 4;
+  uint32 merge_gap_ms = 5;
+  uint32 max_maneuver_ms = 6;
+  uint32 release_ms = 7;
+  uint32 stale_periods = 8;
+  repeated FamilyConfig families = 9 [(nanopb).max_count = 4];
+  uint32 process_lag_ms = 10;
+}
+
+// Cumulative since boot.
+message SignalHealth {
+  uint32 channel = 1;           // trace channel order, 9 = BrakePedal
+  uint32 stale_ticks = 2;
+  uint32 invalid = 3;
+  uint32 implausible = 4;
+  uint32 missed = 5;
+  uint32 period_us = 6;         // estimated period of the source CAN ID
+  uint32 max_gap_us = 7;
+}
+
+message Health {
+  uint32 interval_ms = 1;       // since previous Health
+  uint64 rx_frames = 2;         // cumulative counters from here on
+  uint64 queue_drops = 3;
+  uint64 controller_overflows = 4;
+  uint32 late_observations = 5;
+  uint32 tick_backlogs = 6;
+  uint32 maneuvers_closed = 7;
+  uint32 maneuvers_dropped = 8;
+  uint32 traces_dropped = 9;
+  uint32 encode_failures = 10;
+  repeated uint32 rejected_components = 11 [(nanopb).max_count = 4]; // per type, enum order
+  repeated SignalHealth signals = 12 [(nanopb).max_count = 10];
+  DetectorConfig config = 13;
+  bool config_invalid = 14;
+}
+
+message DrivingPacket {
+  uint32 schema_version = 1;    // 3
+  string device_id = 2 [(nanopb).max_size = 16];
+  fixed64 boot_id = 3;
+  uint64 packet_sequence = 4;   // monotonic within boot, all packet kinds
+  uint32 detector_version = 5;  // 3
+  fixed32 config_hash = 6;
+  oneof body {
+    ManeuverSummary maneuver = 10;
+    TraceChunk trace = 11;
+    Health health = 12;
+  }
+}

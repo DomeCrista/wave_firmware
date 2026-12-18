@@ -1,0 +1,56 @@
+syntax = "proto3";
+package radio;
+import "nanopb.proto";
+
+enum AttemptStatus { NEVER = 0; OK = 1; ERROR = 2; TIMEOUT = 3; LINK_LOST = 4; INVALID_RESPONSE = 5; }
+enum LossKind { LOSS_UNSPECIFIED = 0; MQTT = 1; PDP = 2; REGISTRATION = 3; MODEM = 4; PUBLISH_UNCONFIRMED = 5; }
+enum Phase { INITIALIZE_MODEM = 0; START_GNSS = 1; REGISTER_NETWORK = 2; ACTIVATE_PDP = 3; CONNECT_MQTT = 4; PUBLISH = 5; WAIT = 6; }
+enum AtResult { AT_SUCCESS = 0; AT_ERROR = 1; AT_TIMEOUT = 2; AT_OVERFLOW = 3; AT_DESYNCHRONIZED = 4; AT_LINK_LOST = 5; }
+
+message RfObservation {
+ bool has_observation = 1;
+ uint64 observed_uptime_ms = 2;
+ uint32 rssi_code = 3;
+ uint32 ber_code = 4;
+ bool invalidated_by_loss = 5;
+ AttemptStatus last_attempt_status = 6;
+ bool has_attempt = 7;
+ uint64 attempt_uptime_ms = 8;
+}
+message RegistrationObservation {
+ bool has_observation = 1;
+ uint32 status = 2;
+ uint64 observed_uptime_ms = 3;
+}
+message LastLoss {
+ uint64 loss_id = 1;
+ uint64 observed_uptime_ms = 2;
+ LossKind kind = 3;
+ Phase phase = 4;
+ AtResult at_status = 5;
+ RfObservation rf_before_loss = 6;
+}
+message RadioHealth {
+ uint64 loss_observations = 1;
+ uint64 query_attempts = 2;
+ uint64 query_failures = 3;
+ uint64 query_skipped_budget = 4;
+ uint64 diagnostic_attempts = 5;
+ uint64 diagnostic_unconfirmed = 6;
+ uint64 identity_exhausted = 7;
+ uint32 last_query_elapsed_ms = 8;
+ uint32 last_diagnostic_elapsed_ms = 9;
+ Phase phase = 10;
+ uint32 retry_failures = 11;
+}
+message RadioDiagnosticsEnvelope {
+ uint32 schema_version = 1;
+ string device_id = 2 [(nanopb).max_length = 31];
+ uint64 boot_id = 3;
+ uint64 diagnostic_id = 4;
+ uint64 created_uptime_ms = 5;
+ RfObservation rf = 6;
+ RegistrationObservation registration = 7;
+ LastLoss last_loss = 8;
+ RadioHealth health = 9;
+}

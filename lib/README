@@ -1,0 +1,19 @@
+﻿Questa cartella contiene le librerie locali specifiche del progetto.
+PlatformIO le compila come librerie statiche e le collega al programma finale.
+
+Collocare ogni libreria in una sottocartella separata, ad esempio:
+lib/nome_libreria/src/
+
+Una libreria può includere:
+- src/: file sorgenti e intestazioni;
+- docs/: documentazione;
+- examples/: esempi;
+- library.json: configurazione facoltativa della libreria.
+
+PlatformIO rileva automaticamente le dipendenze analizzando i file sorgenti.
+
+Configurazione delle librerie:
+https://docs.platformio.org/page/librarymanager/config.html
+
+Rilevamento delle dipendenze:
+https://docs.platformio.org/page/librarymanager/ldf.html

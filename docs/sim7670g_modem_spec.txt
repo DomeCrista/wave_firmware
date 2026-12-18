@@ -1,0 +1,961 @@
+Sto lavorando a un progetto ESP32-S3 / ESP-IDF basato sulla board:
+
+Waveshare ESP32-S3-SIM7670G-4G V2
+
+Documentazione principale:
+https://docs.waveshare.com/ESP32-S3-SIM7670G-4G
+
+Manuale AT SIM767XX:
+https://files.waveshare.com/wiki/SIM7670G-LTE-Cat-1-GNSS-HAT/SIM767XX_Series_AT_Command_Manual_V1.01.pdf
+
+Hardware design SIM7672X/SIM767XX:
+https://files.waveshare.com/wiki/ESP32-S3-SIM7670G-4G/SIM7672X_Series_Hardware_Design_V1.01.pdf
+
+L'obiettivo è integrare nel progetto esistente una gestione robusta e autonoma del modem SIM7670G. Non voglio più codice diagnostico/demo: voglio codice production-oriented che possa funzionare per lunghi periodi in automobile, perdere copertura, recuperarla automaticamente e non richiedere intervento manuale.
+
+Prima di modificare il progetto:
+1. analizza la struttura esistente;
+2. identifica dove vengono gestiti modem, UART, rete, MQTT/TCP, GPS/GNSS ed eventuali task FreeRTOS;
+3. evita duplicazioni;
+4. mantieni lo stile e l'architettura del progetto;
+5. proponi prima una breve strategia delle modifiche;
+6. poi implementa;
+7. alla fine esegui build/test e correggi eventuali errori.
+
+Non riscrivere completamente il progetto se non necessario.
+
+============================================================
+HARDWARE CONFERMATO
+============================================================
+
+Board:
+Waveshare ESP32-S3-SIM7670G-4G V2.
+
+Modem:
+SIMCOM SIM7670G-MNGV
+
+Firmware modem rilevato:
+
+Manufacturer: SIMCOM INCORPORATED
+Model: SIM7670G-MNGV
+Revision: V1.9.05
+
+UART AT funzionante:
+
+UART_NUM_1
+ESP32 TX = GPIO18
+ESP32 RX = GPIO17
+baud rate = 115200
+8 data bits
+no parity
+1 stop bit
+no hardware flow control
+
+Quindi:
+
+#define MODEM_UART UART_NUM_1
+#define MODEM_TX_PIN 18
+#define MODEM_RX_PIN 17
+#define MODEM_BAUD 115200
+
+I comandi AT devono essere terminati con "\r".
+
+Non usare "\r\n" come requisito: "\r" è sufficiente e verificato.
+
+Il DIP 4G viene attualmente mantenuto ON e il modem rimane alimentato hardware.
+
+Non implementare per ora power-cycle hardware tramite GPIO22/GPIO33. Potrà essere aggiunto successivamente come ultimo livello di recovery.
+
+============================================================
+RISULTATI DIAGNOSTICI GIÀ CONFERMATI
+============================================================
+
+La UART ESP32 <-> SIM7670G funziona correttamente.
+
+Comandi verificati:
+
+AT
+-> OK
+
+ATI
+-> modem SIM7670G-MNGV
+
+AT+CPIN?
+-> +CPIN: READY
+
+AT+CFUN?
+-> +CFUN: 1
+
+AT+CSQ
+-> valori fino a +CSQ: 31,0
+
+SIM correttamente rilevata.
+
+Il modem vede correttamente le reti LTE italiane.
+
+L'IMSI della SIM comincia con:
+
+<MCCMNC>...
+
+quindi the home operator.
+
+La scansione operatori ha rilevato, tra le altre:
+
+<MCCMNC>
+22201
+22299
+22288
+22250
+
+Quindi la parte RF e l'antenna LTE funzionano.
+
+============================================================
+PROBLEMA DI REGISTRAZIONE CHE È GIÀ STATO RISOLTO
+============================================================
+
+Inizialmente il PDP context era:
+
+AT+CGDCONT?
+
++CGDCONT: 1,"IP","ctnet"
+
+Con questo APN il modem falliva la registrazione:
+
++CEREG: ...,3
++CGATT: 0
+
+AT+CEER restituiva:
+
++CEER: EMM_CAUSE_ESM_FAILURE
+
+Quindi il problema era il PDP/APN.
+
+NON usare più "ctnet".
+
+APN corretto (esempio):
+
+internet
+
+Configurazione funzionante:
+
+AT+CGDCONT=1,"IP","internet"
+
+Dopo questa configurazione e il riavvio dello stack radio abbiamo ottenuto stabilmente:
+
++CEREG: 0,1
++CGATT: 1
++COPS: 0,2,"<MCCMNC>",7
++CNSMOD: 0,8
++CSQ: 31,0
+
+Interpretazione:
+
+CEREG stat 1 = registrato sulla rete HOME
+CGATT 1 = packet service attached
+COPS <MCCMNC> = the home operator
+AcT 7 = LTE/E-UTRAN nella risposta COPS
+CNSMOD second value 8 = LTE
+
+La registrazione è rimasta stabile per molti controlli consecutivi.
+
+AT+CGDCONT? ha successivamente mostrato:
+
++CGDCONT: 1,"IP","internet","100.105.62.11",...
+
+Quindi il modem aveva ricevuto anche un indirizzo IP.
+
+L'IP 100.64.0.0/10 può essere CGNAT mobile ed è normale.
+
+============================================================
+IMPORTANTE: PERSISTENZA CONFIGURAZIONE
+============================================================
+
+Non bisogna riscrivere l'APN ad ogni boot.
+
+Ad ogni avvio:
+
+AT+CGDCONT?
+
+Se il context 1 contiene già:
+
+internet
+
+non modificare nulla.
+
+Solo se manca o è errato, eseguire:
+
+AT+CGDCONT=1,"IP","internet"
+
+e successivamente verificare nuovamente con:
+
+AT+CGDCONT?
+
+La configurazione deve essere trattata separatamente dallo stato runtime.
+
+La SIM NON viene permanentemente "legata" al modem.
+
+Ad ogni power-on il modem dovrà comunque:
+
+- avviarsi;
+- leggere la SIM;
+- cercare rete;
+- autenticarsi;
+- registrarsi;
+- fare packet attach.
+
+Non serve invece rifare tutta la diagnostica/configurazione ad ogni boot.
+
+============================================================
+COMANDI NON SUPPORTATI / PECULIARITÀ FIRMWARE
+============================================================
+
+Sul firmware V1.9.05:
+
+AT+CNMP?
+-> ERROR
+
+AT+CNMP=?
+-> ERROR
+
+AT+CNMP=38
+-> ERROR
+
+Quindi NON usare CNMP.
+
+AT+CENG?
+AT+CENG=?
+AT+CENG=1,1
+-> ERROR
+
+Quindi NON dipendere da CENG.
+
+AT+CEREG=? restituisce:
+
++CEREG: (0-2)
+
+Quindi questo firmware supporta CEREG n = 0..2.
+
+Usare:
+
+AT+CEREG=2
+
+per avere informazioni estese disponibili.
+
+AT+CNBP? invece funziona e ha restituito:
+
++CNBP: 0X000001E20A0818DF,0X02
+
+Non modificare la band mask automaticamente.
+Non toccare CNBP salvo necessità reale.
+
+============================================================
+URC OSSERVATI
+============================================================
+
+Il modem può generare URC asincroni come:
+
+QCRDY
++CPIN: READY
+SMS DONE
+$QCSTKURC:254
++SIMCARD: NOT AVAILABLE
++CEREG: ...
+
+Questi possono arrivare mentre è in corso un comando AT.
+
+Il parser NON deve assumere che la UART contenga esclusivamente:
+
+command echo
+response
+OK
+
+Deve poter distinguere risposte AT da URC asincroni.
+
+In particolare abbiamo osservato casi in cui:
+
+AT+CGDCONT=...
+
+veniva applicato correttamente, ma il codice diagnostico andava in timeout perché arrivavano URC.
+
+Quindi per operazioni di configurazione importanti bisogna:
+
+1. inviare comando;
+2. leggere risposta;
+3. se necessario verificare lo stato con una query successiva.
+
+Non considerare automaticamente timeout == configurazione non applicata.
+
+============================================================
+LED NET
+============================================================
+
+Il LED NET non è un semplice power LED.
+
+Può:
+
+- rimanere acceso durante ricerca rete;
+- lampeggiare quando registrato / con attività di rete;
+- spegnersi temporaneamente durante reset/transizioni dello stack radio.
+
+Quindi NON usare il LED nel software come indicatore di modem alive.
+
+La prova reale è AT + stato rete.
+
+============================================================
+NETOPEN: ATTENZIONE ALLA SEMANTICA
+============================================================
+
+È fondamentale distinguere:
+
+AT+NETOPEN?
+
+da:
+
+AT+NETOPEN
+
+Per la QUERY:
+
+AT+NETOPEN?
++NETOPEN: 1
+
+significa socket/network service APERTO.
+
+AT+NETOPEN?
++NETOPEN: 0
+
+significa socket/network service CHIUSO.
+
+Invece, dopo:
+
+AT+NETOPEN
+
+l'URC:
+
++NETOPEN: 0
+
+significa che l'OPERAZIONE NETOPEN è riuscita.
+
+Non confondere i due significati del valore 0.
+
+La logica robusta deve essere:
+
+1. AT+NETOPEN?
+2. se +NETOPEN: 1 -> già aperto, non fare nulla;
+3. altrimenti provare AT+NETOPEN;
+4. non fidarsi esclusivamente della risposta immediata;
+5. effettuare polling con AT+NETOPEN? fino a +NETOPEN: 1 oppure timeout.
+
+È già capitato:
+
+AT+NETOPEN
+-> ERROR
+
+seguito successivamente da:
+
+AT+NETOPEN?
+-> +NETOPEN: 0
+
+e in un tentativo successivo il socket service si è aperto correttamente.
+
+Quindi la gestione deve essere tollerante ai timing asincroni.
+
+============================================================
+ARCHITETTURA RICHIESTA
+============================================================
+
+Voglio un componente dedicato, idealmente qualcosa come:
+
+ModemManager
+
+responsabile esclusivo della UART del SIM7670G.
+
+Nessun'altra parte dell'applicazione deve inviare comandi AT direttamente senza coordinarsi con il ModemManager.
+
+Stati consigliati:
+
+MODEM_OFFLINE
+MODEM_BOOTING
+MODEM_SIM_WAIT
+MODEM_CONFIGURING
+MODEM_NETWORK_WAIT
+MODEM_PACKET_WAIT
+MODEM_DATA_OPEN
+MODEM_ONLINE
+MODEM_RECOVERY
+
+Non è obbligatorio usare esattamente questi enum se l'architettura esistente suggerisce una soluzione migliore.
+
+============================================================
+STARTUP NORMALE
+============================================================
+
+La sequenza normale deve essere:
+
+1. inizializza UART;
+2. prova AT;
+3. se il modem non è ancora pronto, fai retry con intervallo ragionevole;
+4. AT+CMEE=2;
+5. controlla AT+CPIN?;
+6. deve diventare +CPIN: READY;
+7. leggi AT+CGDCONT?;
+8. se APN già corretto, NON riscriverlo;
+9. se APN errato, configura:
+   AT+CGDCONT=1,"IP","internet"
+10. abilita eventualmente:
+    AT+CEREG=2
+11. osserva AT+CEREG?;
+12. se stat = 1 oppure 5, rete registrata;
+13. controlla AT+CGATT?;
+14. attendi +CGATT: 1;
+15. controlla AT+NETOPEN?;
+16. se chiuso, apri il socket service;
+17. quando tutto è pronto, stato MODEM_ONLINE.
+
+Il primo AT può fallire perché l'ESP32 parte prima del SIM7670G.
+
+Questo NON deve essere considerato errore grave.
+
+Usare retry.
+
+Un comportamento già verificato e corretto è:
+
+[MODEM] Waiting for modem...
+[MODEM] AT retry 1/20
+[MODEM] AT interface ready
+[MODEM] SIM READY
+[MODEM] APN already correct: internet
+[MODEM] CEREG state = 2
+[MODEM] searching network...
+[MODEM] CEREG state = 1
+[MODEM] registered HOME
+[MODEM] packet attached
+[MODEM] opening socket service...
+[MODEM] socket service OPEN
+
+MODEM ONLINE
+
+============================================================
+RECOVERY LADDER
+============================================================
+
+Non resettare immediatamente il modem quando manca rete.
+
+Usare una recovery progressiva.
+
+Livello 0:
+nessuna modifica.
+
+Se:
+
+CEREG = 0
+oppure
+CEREG = 2
+
+significa che non è registrato / sta cercando.
+
+Aspettare.
+
+Questo è normale in:
+
+- gallerie;
+- garage;
+- aree senza copertura;
+- handover;
+- startup.
+
+Dare al modem tempo per recuperare naturalmente.
+
+Livello 1:
+se la rete non torna per un periodo significativo, usare:
+
+AT+COPS=0
+
+per ripristinare selezione automatica operatore.
+
+Poi attendere nuovamente.
+
+Livello 2:
+se ancora non recupera:
+
+AT+CEER
+
+per diagnostica.
+
+Se necessario:
+
+AT+CFUN=0
+attendere
+AT+CFUN=1
+
+Poi:
+
+- attendere SIM READY;
+- verificare APN;
+- lasciare selezione automatica;
+- attendere registrazione.
+
+Livello 3:
+eventuale power-cycle hardware del modem.
+
+NON implementarlo per ora se non esiste già un controllo affidabile della revisione hardware/pin.
+
+Deve essere una futura ultima risorsa, non recovery standard.
+
+============================================================
+CEREG
+============================================================
+
+Interpretazione stat:
+
+0 = not registered
+1 = registered HOME
+2 = searching
+3 = registration denied
+4 = unknown
+5 = registered ROAMING
+
+ONLINE deve richiedere:
+
+CEREG == 1 || CEREG == 5
+
+Se CEREG == 3:
+
+- leggere AT+CEER;
+- verificare configurazione APN;
+- NON ciclare all'infinito CFUN/COPS rapidamente;
+- applicare backoff.
+
+============================================================
+HEALTH CHECK
+============================================================
+
+Quando il modem è ONLINE eseguire periodicamente controlli leggeri.
+
+Indicativamente ogni 10-30 secondi, non continuamente.
+
+Verificare:
+
+AT+CEREG?
+AT+CGATT?
+AT+NETOPEN?
+
+Condizione modem-data-ready:
+
+(CEREG == 1 || CEREG == 5)
+&&
+CGATT == 1
+&&
+NETOPEN == 1
+
+Non dichiarare la connessione persa per un singolo check fallito.
+
+Usare ad esempio 3 health check consecutivi falliti prima di passare in recovery.
+
+============================================================
+BACKEND / INTERNET
+============================================================
+
+NON confondere:
+
+MODEM DATA READY
+
+con:
+
+BACKEND CONNECTED.
+
+Devono essere stati separati.
+
+Esempio:
+
+LTE REGISTERED
+    ->
+CGATT
+    ->
+NETOPEN
+    ->
+MODEM_DATA_READY
+    ->
+TCP/MQTT connection
+    ->
+BACKEND_CONNECTED
+
+Se MQTT/TCP cade ma:
+
+CEREG=1
+CGATT=1
+NETOPEN=1
+
+NON rifare COPS/CFUN.
+
+Deve essere ricreata soltanto la connessione TCP/MQTT.
+
+============================================================
+APPLICAZIONE AUTOMOTIVE
+============================================================
+
+Il resto dell'ESP32 NON deve fermarsi se Internet manca.
+
+Devono continuare a funzionare indipendentemente:
+
+- CAN;
+- MCP2515;
+- GPS/GNSS;
+- raccolta telemetria;
+- logica applicativa;
+- eventuali sensori;
+- storage locale.
+
+Internet deve essere un servizio opzionale che può essere temporaneamente indisponibile.
+
+Evita:
+
+while (!internetReady()) {
+    // blocco applicazione
+}
+
+Preferire task/state machine indipendenti.
+
+============================================================
+QUEUE OFFLINE / PROTOBUF
+============================================================
+
+Il progetto userà messaggi Protobuf.
+
+Quando il backend non è raggiungibile, i messaggi dovranno poter essere messi in coda.
+
+Architettura desiderata:
+
+CAN/GPS/Sensors
+    ->
+Protobuf serialization
+    ->
+TelemetryQueue
+    ->
+ConnectionManager
+    ->
+ModemManager
+    ->
+SIM7670G
+    ->
+backend
+
+In futuro/ora, se coerente con il progetto esistente, predisporre una abstraction per:
+
+TelemetryQueue
+
+La queue dovrebbe avere:
+
+- buffer RAM per messaggi recenti;
+- possibilità futura di persistenza flash;
+- FIFO;
+- message ID univoco;
+- timestamp;
+- retry;
+- rimozione solo dopo successo/ACK;
+- capacità di evitare duplicati lato backend.
+
+Per telemetria offline persistente NON usare NVS come database di migliaia di messaggi.
+
+NVS va bene per:
+
+- configurazioni;
+- contatori;
+- ultimo stato;
+- metriche di recovery;
+- APN se necessario;
+- informazioni diagnostiche.
+
+Per telemetria massiva usare successivamente:
+
+- partizione flash dedicata;
+oppure
+- LittleFS;
+oppure
+- ring buffer append-only raw.
+
+Non è necessario implementare tutto ora se esula dal task, ma l'architettura non deve impedirlo.
+
+============================================================
+GPS / GNSS
+============================================================
+
+Il SIM7670G dispone anche di GNSS.
+
+Comando principale:
+
+AT+CGNSSPWR=1
+
+Questo accende il sottosistema GNSS.
+
+Non confondere:
+
+power modem
+
+con:
+
+power GNSS.
+
+Comandi utili:
+
+AT+CGNSSPWR?
+AT+CGPSINFO
+AT+CGNSSINFO
+
+CGPSINFO/CGNSSINFO possono essere interrogati per posizione.
+
+Non è necessario usare NMEA continuo se basta leggere posizione periodicamente.
+
+AT+CGNSSTST=1 serve invece per output NMEA/raw.
+
+AT+CGNSSPORTSWITCH riguarda il routing dati GNSS/NMEA.
+
+GPS e rete LTE sono indipendenti.
+
+Il GPS può funzionare senza SIM/rete mobile.
+
+La rete può funzionare anche senza GPS fix.
+
+La futura architettura dovrebbe mantenere queste due state machine separate.
+
+============================================================
+THREAD SAFETY / UART OWNERSHIP
+============================================================
+
+Questo è molto importante.
+
+La UART modem deve avere UN SOLO proprietario.
+
+Se il progetto usa più task FreeRTOS:
+
+- evitare che task MQTT, GPS e network inviino AT contemporaneamente;
+- usare una task modem dedicata oppure mutex/command queue;
+- centralizzare parsing AT e URC.
+
+Soluzione preferita:
+
+ModemTask possiede UART.
+
+Gli altri componenti inviano richieste a ModemTask tramite queue/eventi/API.
+
+Esempio:
+
+modem_publish(...)
+modem_get_gnss(...)
+modem_get_state(...)
+
+e NON:
+
+uart_write_bytes(...)
+
+da più componenti.
+
+============================================================
+AT PARSER
+============================================================
+
+Il parser deve essere robusto.
+
+Non usare soltanto:
+
+strstr(buffer, "OK")
+
+su un buffer casuale.
+
+Idealmente implementare parsing line-oriented.
+
+Separare:
+
+1. echo comando;
+2. response lines;
+3. terminal result:
+   OK
+   ERROR
+   +CME ERROR
+4. URC asincroni.
+
+URC conosciuti osservati:
+
+QCRDY
++CPIN:
+SMS DONE
++CEREG:
+$QCSTKURC:
++SIMCARD:
+
+Prevedere callback/eventi per URC importanti.
+
+Il parser deve sopportare risposte spezzate su più uart_read_bytes().
+
+Esempio:
+
+read 1:
+"+CER"
+
+read 2:
+"EG: 0,1\r\n"
+
+deve essere ricostruito correttamente.
+
+============================================================
+TIMEOUT / BACKOFF
+============================================================
+
+Non usare delay rigidi ovunque.
+
+Ogni comando deve avere timeout.
+
+Le procedure lunghe devono avere deadline complessive.
+
+Recovery failure:
+
+non riprovare in busy loop.
+
+Usare backoff.
+
+Esempio iniziale:
+
+30 s
+30 s
+60 s
+60 s
+120 s
+
+con un massimo ragionevole.
+
+Durante il backoff il resto dell'applicazione deve continuare a funzionare.
+
+============================================================
+DIAGNOSTICA PERSISTENTE
+============================================================
+
+Predisporre possibilmente contatori:
+
+network_disconnect_count
+registration_denied_count
+radio_restart_count
+modem_recovery_count
+netopen_failure_count
+backend_disconnect_count
+
+e memorizzare eventualmente:
+
+last_CEREG
+last_CEER
+last_successful_registration
+last_backend_connection
+
+Non scrivere NVS ad ogni secondo.
+
+Aggiornare solo eventi significativi / con batching appropriato.
+
+============================================================
+LOGGING
+============================================================
+
+Usare logging coerente, ad esempio ESP_LOGI / ESP_LOGW / ESP_LOGE se il progetto usa ESP-IDF logging.
+
+Esempi:
+
+I: modem ready
+I: SIM ready
+I: registered operator
+I: packet attached
+I: data service open
+
+W: network searching
+W: registration denied
+W: backend disconnected
+
+E: APN configuration failure
+E: modem not responding
+
+Non loggare continuamente lo stesso stato ogni 100 ms.
+
+============================================================
+COSA NON FARE
+============================================================
+
+Non:
+
+- impostare CGDCONT ad ogni iterazione;
+- fare CFUN=0/1 ad ogni boot se non necessario;
+- fare COPS=0 continuamente;
+- forzare l'operatore manualmente con COPS ad ogni startup;
+- usare CNMP perché questo firmware restituisce ERROR;
+- usare CENG perché questo firmware restituisce ERROR;
+- resettare modem appena CEREG diventa 2;
+- bloccare tutta l'app mentre Internet manca;
+- accedere alla UART da più task contemporaneamente;
+- assumere che timeout significhi sempre comando non applicato;
+- assumere che LED NET spento significhi modem spento;
+- assumere NETOPEN:0 abbia sempre lo stesso significato.
+
+============================================================
+OBIETTIVO FINALE
+============================================================
+
+Voglio che il sistema possa essere lasciato acceso in automobile e auto-gestirsi.
+
+Deve:
+
+- avviarsi autonomamente;
+- aspettare il modem;
+- riconoscere la SIM;
+- verificare la configurazione;
+- register on the operator;
+- recuperare automaticamente perdita rete;
+- sopravvivere a gallerie/garage;
+- evitare reset inutili;
+- ristabilire packet data;
+- ristabilire successivamente MQTT/TCP;
+- continuare a raccogliere dati offline;
+- essere osservabile tramite log e metriche;
+- non richiedere debugging seriale per i normali problemi di copertura.
+
+============================================================
+TASK DA ESEGUIRE ORA
+============================================================
+
+Analizza il repository e implementa questa architettura nel modo più coerente possibile con il codice già presente.
+
+In particolare:
+
+1. individua il codice modem esistente;
+2. crea/refattorizza un ModemManager o equivalente;
+3. centralizza ownership UART;
+4. implementa parser AT robusto;
+5. implementa startup state machine;
+6. implementa APN verification:
+   internet
+7. implementa network registration management;
+8. implementa CGATT management;
+9. implementa NETOPEN management;
+10. implementa health check;
+11. implementa recovery ladder;
+12. implementa backoff;
+13. esponi API semplici come:
+    isModemReady()
+    isNetworkRegistered()
+    isDataReady()
+    getModemState()
+14. prepara l'architettura per ConnectionManager MQTT/TCP separato;
+15. non bloccare il normale processing del dispositivo;
+16. aggiungi logging significativo;
+17. evita hard reset aggressivi;
+18. mantieni compatibilità ESP-IDF e hardware esistente;
+19. compila il progetto;
+20. correggi errori/warning introdotti;
+21. mostrami infine:
+    - file modificati;
+    - architettura finale;
+    - state machine;
+    - recovery strategy;
+    - eventuali TODO rimasti.
+
+Prima di modificare file importanti, leggi il codice esistente e riusa strutture già presenti quando hanno senso.
+
+Non inventare API hardware senza verificarle nel repository.
+
+Non cambiare pin/configurazione hardware confermata senza motivo.
+
+La priorità è robustezza e mantenibilità, non ottenere il minor numero possibile di righe di codice.

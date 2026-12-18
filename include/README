@@ -1,0 +1,16 @@
+﻿Questa cartella contiene i file di intestazione del progetto, normalmente con
+estensione .h o .hpp.
+
+Un file di intestazione raccoglie dichiarazioni di funzioni, classi e costanti
+condivise fra più file sorgenti. Per utilizzarlo, includerlo con la direttiva
+#include, ad esempio: #include "modem_manager.h".
+
+Le dichiarazioni comuni rimangono in un solo punto: dopo una modifica,
+i sorgenti che includono il file utilizzeranno la nuova versione alla compilazione.
+
+In questo progetto:
+- modem_manager.h espone le API e gli stati del gestore modem.
+- modem_protocol.h contiene la ricostruzione e l'analisi delle risposte AT.
+
+Documentazione ufficiale GCC sui file di intestazione:
+https://gcc.gnu.org/onlinedocs/cpp/Header-Files.html

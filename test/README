@@ -1,0 +1,19 @@
+﻿Questa cartella contiene i test del progetto.
+
+I test su PC verificano singoli componenti del codice e permettono di trovare
+errori prima delle prove sulla scheda. Non sostituiscono la verifica sul modem reale.
+
+File principali:
+- manual_protocol_test.cpp: verifica righe AT, errori, CEREG, PDP e temporizzazioni.
+- modem_manager_test.cpp: verifica avvio, ripristino, URC, GNSS e stato del server.
+- host/: simulazioni dei driver UART e di FreeRTOS, usate solo nei test su PC.
+- run_host_tests.ps1: compila ed esegue i test con g++ e avvisi trattati come errori.
+
+Esecuzione dalla cartella principale del progetto:
+powershell -NoProfile -ExecutionPolicy Bypass -File test/run_host_tests.ps1
+
+La scelta ExecutionPolicy vale solo per questo processo e non modifica
+i criteri di sicurezza del sistema.
+
+Documentazione ufficiale sui test PlatformIO:
+https://docs.platformio.org/en/latest/advanced/unit-testing/index.html
